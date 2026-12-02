@@ -1409,7 +1409,7 @@ final class GatheringConformanceTest extends TestCase
 
         $groups = $ecotone->getGateway(GatheredGroups::class);
         $before = $groups->listOpenGroups('timeout.summary.handler');
-        $ecotone->sendCommandWithRouting('split', [10, 20]);
+        $ecotone->sendCommandWithRouting('split', [10, 20], metadata: ['correlationId' => 'c0ffee00-0000-4000-8000-000000000003']);
         $opened = array_values(array_filter($groups->listOpenGroups('timeout.summary.handler'), static fn (array $group): bool => ! in_array($group['groupId'], array_column($before, 'groupId'), true)));
         $groupId = $opened[0]['groupId'];
         $ecotone->run('workers', ExecutionPollingMetadata::createWithTestingSetup(handledMessageLimit: 1));
@@ -1418,8 +1418,8 @@ final class GatheringConformanceTest extends TestCase
         $listing = $ecotone->getServiceFromContainer(ConfiguredMessagingSystem::class)->runConsoleCommand('ecotone:gathering:list', ['endpointId' => 'timeout.summary.handler']);
         $row = array_values(array_filter($listing->rows, static fn (array $row): bool => $row[0] === $groupId));
 
-        self::assertSame(['Group id', 'Endpoint id', 'Group key', 'State', 'Expected size', 'Recorded', 'Missing parts', 'Late parts', 'Opened at', 'Deadline', 'Closed at', 'Release reason'], $listing->columnHeaders);
-        self::assertSame([[$groupId, 'timeout.summary.handler', '', 'open', 2, 1, '2', 0, '2026-01-01T12:00:00+00:00', 'no deadline', '', '']], $row);
+        self::assertSame(['Group id', 'Endpoint id', 'Group key', 'Correlation id', 'State', 'Expected size', 'Recorded', 'Missing parts', 'Late parts', 'Opened at', 'Deadline', 'Closed at', 'Release reason'], $listing->columnHeaders);
+        self::assertSame([[$groupId, 'timeout.summary.handler', '', 'c0ffee00-0000-4000-8000-000000000003', 'open', 2, 1, '2', 0, '2026-01-01T12:00:00+00:00', 'no deadline', '', '']], $row);
     }
 
     #[DataProvider('implementations')]
@@ -1963,7 +1963,7 @@ final class GatheringConformanceTest extends TestCase
         );
         $groups = $ecotone->getGateway(GatheredGroups::class);
         $previous = array_column([...$groups->listOpenGroups('summary.handler'), ...$groups->listClosedGroups('summary.handler')], 'groupId');
-        $ecotone->sendCommandWithRouting('split', [10, 20]);
+        $ecotone->sendCommandWithRouting('split', [10, 20], metadata: ['correlationId' => 'c0ffee00-0000-4000-8000-000000000001']);
         $ecotone->run('workers', ExecutionPollingMetadata::createWithTestingSetup(handledMessageLimit: 1));
         $ecotone->run('summaries');
         $group = array_values(array_filter($groups->listOpenGroups('summary.handler'), static fn (array $group): bool => ! in_array($group['groupId'], $previous, true)))[0];
@@ -1980,6 +1980,7 @@ final class GatheringConformanceTest extends TestCase
             'deadline' => null,
             'closedAt' => null,
             'releaseReason' => null,
+            'correlationId' => 'c0ffee00-0000-4000-8000-000000000001',
         ];
         self::assertSame($expected, $group);
 
@@ -1988,6 +1989,57 @@ final class GatheringConformanceTest extends TestCase
         $ecotone->run('summaries');
         $closed = array_values(array_filter($groups->listClosedGroups('summary.handler'), static fn (array $candidate): bool => $candidate['groupId'] === $group['groupId']))[0];
         self::assertSame([...$expected, 'state' => 'released', 'recorded' => 2, 'missingPartNumbers' => [], 'closedAt' => 1767268803000, 'releaseReason' => GatheredReleaseReason::ALL_PARTS_ACCOUNTED_FOR->value], $closed);
+    }
+
+    #[DataProvider('implementations')]
+    public function test_each_group_opened_by_one_consumer_process_carries_the_correlation_id_of_the_message_that_opened_it(bool $durable): void
+    {
+        $handler = new class () {
+            #[Asynchronous('splits')]
+            #[CommandHandler('split', endpointId: 'split.handler', outputChannelName: 'parts')]
+            #[Splitter(gatherChannelName: 'summary')]
+            public function split(array $parts): array
+            {
+                return $parts;
+            }
+
+            #[Asynchronous('workers')]
+            #[InternalHandler('parts', endpointId: 'parts.handler')]
+            public function work(int $part): int
+            {
+                return $part;
+            }
+
+            #[Gathered]
+            #[Asynchronous('summaries')]
+            #[InternalHandler('summary', endpointId: 'summary.handler')]
+            public function summarize(GatheredParts $parts): void
+            {
+            }
+        };
+        $ecotone = EcotoneLite::bootstrapFlowTesting(
+            classesToResolve: [$handler::class],
+            containerOrAvailableServices: $durable ? [$handler, DbalConnectionFactory::class => new DbalConnectionFactory(getenv('DATABASE_DSN'))] : [$handler],
+            extensionObjects: [
+                SimpleMessageChannelBuilder::createQueueChannel('splits'),
+                SimpleMessageChannelBuilder::createQueueChannel('workers'),
+                SimpleMessageChannelBuilder::createQueueChannel('summaries'),
+            ],
+            enabledModules: $durable ? [ModulePackageList::DBAL_PACKAGE] : [],
+            licenceKey: self::ENTERPRISE_LICENCE,
+            initialTime: new DateTimeImmutable('2026-01-01 12:00:00 UTC'),
+        );
+        $groups = $ecotone->getGateway(GatheredGroups::class);
+        $earlier = array_column($groups->listOpenGroups('summary.handler'), 'groupId');
+        $ecotone->sendCommandWithRouting('split', [10], metadata: ['correlationId' => 'c0ffee00-0000-4000-8000-00000000000a']);
+        $ecotone->sendCommandWithRouting('split', [20], metadata: ['correlationId' => 'c0ffee00-0000-4000-8000-00000000000b']);
+
+        $ecotone->runConsoleCommand('ecotone:run', ['consumerName' => 'splits', 'finishWhenNoMessages' => true]);
+
+        $opened = array_values(array_filter($groups->listOpenGroups('summary.handler'), static fn (array $group): bool => ! in_array($group['groupId'], $earlier, true)));
+        $correlationIds = array_column($opened, 'correlationId');
+        sort($correlationIds);
+        self::assertSame(['c0ffee00-0000-4000-8000-00000000000a', 'c0ffee00-0000-4000-8000-00000000000b'], $correlationIds);
     }
 
     #[DataProvider('implementations')]

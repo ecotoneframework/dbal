@@ -136,6 +136,7 @@ final class PulseDeadLettersTest extends DbalMessagingTestCase
                     'channel' => 'order.replayed',
                     'traceId' => null,
                     'headers' => $this->storedHeaders('m-2', self::FAILED_AT + 60, 'order.cancel', 'LogicException', 'boom 2'),
+                    'routingSlip' => null,
                 ],
                 [
                     'messageId' => 'm-1',
@@ -152,6 +153,7 @@ final class PulseDeadLettersTest extends DbalMessagingTestCase
                     'channel' => 'order.replayed',
                     'traceId' => null,
                     'headers' => $this->storedHeaders('m-1', self::FAILED_AT, 'order.place', 'RuntimeException', 'boom 1'),
+                    'routingSlip' => null,
                 ],
             ],
             $recent,
@@ -292,7 +294,7 @@ final class PulseDeadLettersTest extends DbalMessagingTestCase
     {
         $this->bootstrap($implementation);
 
-        self::assertSame(['total' => 0, 'groups' => [], 'recent' => []], $this->requestSnapshot()['deadLetters']);
+        self::assertSame(['total' => 0, 'heldPartitions' => ['total' => 0, 'partitions' => []], 'groups' => [], 'recent' => []], $this->requestSnapshot()['deadLetters']);
     }
 
     #[DataProvider('implementations')]
