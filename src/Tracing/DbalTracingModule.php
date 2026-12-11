@@ -35,6 +35,7 @@ use Ecotone\Api\Gateway\EventBus;
 use Ecotone\Api\Gateway\GatheredGroups;
 use Ecotone\Api\Gateway\QueryBus;
 use Ecotone\Api\Interceptor\Precedence;
+use Ecotone\Api\Messaging\MessageBuilder;
 use Ecotone\Api\Projecting\Projection;
 use Ecotone\Api\Projecting\ProjectionFlush;
 use Ecotone\Api\Pulse\PulseConfiguration;
@@ -42,6 +43,7 @@ use Ecotone\Dbal\Database\DbalTableManagerReference;
 use Ecotone\Dbal\Database\PulseTrackingTableManager;
 use Ecotone\Dbal\Database\SpansTableManager;
 use Ecotone\Dbal\DbalReconnectableConnectionFactory;
+use Ecotone\Dbal\Mcp\McpTracesTool;
 use Ecotone\Dbal\Pulse\Tracking\DbalTrackingStore;
 use Ecotone\Dbal\Pulse\Tracking\GatheredProjectionRunGroups;
 use Ecotone\Dbal\Pulse\Tracking\InMemoryTrackingStore;
@@ -56,6 +58,7 @@ use Ecotone\Dbal\Tracing\Pulse\PulseTracesNotConfigured;
 use Ecotone\Dbal\Tracing\Pulse\PulseTracing;
 use Ecotone\Dbal\Tracing\Pulse\PulseTracingStorage;
 use Ecotone\Enqueue\CachedConnectionFactory;
+use Ecotone\Mcp\McpToolRegistration;
 use Ecotone\Messaging\Config\Annotation\AnnotationModule;
 use Ecotone\Messaging\Config\Annotation\ModuleConfiguration\ExtensionObjectResolver;
 use Ecotone\Messaging\Config\Annotation\ModuleConfiguration\NoExternalConfigurationModule;
@@ -84,7 +87,6 @@ use Ecotone\Messaging\Handler\ServiceActivator\MessageProcessorActivatorBuilder;
 use Ecotone\Messaging\Handler\Type;
 use Ecotone\Messaging\MessageConverter\DefaultHeaderMapper;
 use Ecotone\Messaging\Support\LicensingException;
-use Ecotone\Messaging\Support\MessageBuilder;
 use Ecotone\Modelling\MessageHandling\Distribution\DistributedMessageHandler;
 use Ecotone\Modelling\MessageHandling\Distribution\Pulse\PulseFeature;
 use Ecotone\Modelling\MessageHandling\Distribution\Pulse\PulseRequestBodyBuilder;
@@ -256,6 +258,9 @@ final class DbalTracingModule extends NoExternalConfigurationModule implements A
             $messagingConfiguration->registerServiceDefinition(PulseTracingStorage::class, new Definition(PulseTracingStorage::class, [$flowTracking->inMemory, intdiv($flowTracking->retention->inMilliseconds(), 1000)]));
             $this->registerPulseTraceQueries($messagingConfiguration, $interfaceToCallRegistry, PulseTraceQueries::class, new Definition(PulseTraceQueries::class, [new Reference(TraceStore::class), $serviceName]), 'list', 'trace');
         }
+        if ($messagingConfiguration->isRunningForEnterpriseLicence()) {
+            $messagingConfiguration->registerServiceDefinition(McpTracesTool::class, new Definition(McpTracesTool::class, [new Reference(TraceStore::class), new Definition(PulseTracing::class, [new Reference(TraceStore::class)]), $serviceName]));
+        }
         $messagingConfiguration->registerServiceDefinition(
             ExpiredTraceRemover::class,
             new Definition(ExpiredTraceRemover::class, [new Reference(TraceStore::class), new Reference(EcotoneClockInterface::class), $flowTracking->retention->inMilliseconds(), $flowTracking->removalBatchSize])
@@ -364,6 +369,7 @@ final class DbalTracingModule extends NoExternalConfigurationModule implements A
         }
         if ($flowTracking !== null) {
             $extensions[] = new SpanRecorderReference(StoringSpanRecorder::class);
+            $extensions[] = new McpToolRegistration(McpTracesTool::class);
             if (ExtensionObjectResolver::resolve(PulseConfiguration::class, $serviceExtensions) !== []) {
                 $extensions[] = new PulseSnapshotSectionRegistration(sectionName: 'tracing', serviceReference: PulseTracingStorage::class, tenantScoped: false);
                 $extensions[] = new PulseSnapshotSectionRegistration(sectionName: 'tracing', serviceReference: PulseTracing::class, tenantScoped: true);
